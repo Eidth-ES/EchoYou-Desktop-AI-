@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+:root{--primary:#5B7FFF;--secondary:#4ECDC4}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-user-select:none;user-select:none}
+html,body{width:100%;height:100%;background:transparent;overflow:hidden;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+#stage{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+/* 桌宠主体 */
+#pet{position:relative;width:108px;height:108px;cursor:grab;transition:filter .3s}
+#pet:active{cursor:grabbing}
+#petSvg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 6px 16px rgba(91,127,255,.35))}
+/* 呼吸/跳动动画 */
+@keyframes breath{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.03)}}
+@keyframes jump{0%{transform:translateY(0)}30%{transform:translateY(-18px) scale(1.06)}55%{transform:translateY(0) scale(.95)}75%{transform:translateY(-6px)}100%{transform:translateY(0)}}
+@keyframes shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
+.breath{animation:breath 3.2s ease-in-out infinite}
+.jump{animation:jump .6s ease}
+.shake{animation:shake .4s ease}
+/* 状态气泡 */
+#bubble{position:absolute;top:-6px;left:50%;transform:translateX(-50%) translateY(-100%);
+  background:#fff;border-radius:14px 14px 14px 4px;padding:7px 11px;font-size:11px;color:#4A5178;
+  box-shadow:0 4px 16px rgba(0,0,0,.14);white-space:nowrap;opacity:0;pointer-events:none;
+  transition:opacity .3s,transform .3s;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+#bubble.show{opacity:1;transform:translateX(-50%) translateY(-104%)}
+/* 贴边把手 */
+#handle{position:absolute;top:50%;width:20px;height:44px;transform:translateY(-50%);
+  background:rgba(255,255,255,.7);border-radius:8px;display:none;align-items:center;justify-content:center;
+  font-size:10px;color:#8A8FA3;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.1)}
+.docked-left #handle{left:2px}
+.docked-right #handle{right:2px}
+.docked-left #pet{margin-left:18px}
+.docked-right #pet{margin-right:18px}
+.docked #handle{display:flex}
+/* 心情快选（双击弹出） */
+#moodPop{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);
+  background:#fff;border-radius:16px;padding:8px;display:none;gap:4px;
+  box-shadow:0 6px 24px rgba(0,0,0,.18);white-space:nowrap}
+#moodPop.show{display:flex}
+#moodPop button{border:none;background:#F4F5FB;border-radius:10px;font-size:16px;padding:6px 8px;cursor:pointer;transition:.15s}
+#moodPop button:hover{background:#EEF2FF;transform:scale(1.12)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bubble"></div>
+  <div id="moodPop"></div>
+  <div id="pet">
+    <svg viewBox="0 0 120 120" id="petSvg">
+      <defs>
+        <linearGradient id="petGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#5B7FFF"/><stop offset="1" stop-color="#4ECDC4"/>
+        </linearGradient>
+        <clipPath id="petClip"><circle cx="60" cy="60" r="50"/></clipPath>
+      </defs>
+      <g id="petInner">
+        <circle cx="60" cy="60" r="50" fill="url(#petGrad)" opacity=".92" id="petBody"/>
+        <path id="wave1" d="M20 60 Q40 45 60 60 T100 60" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" opacity=".95"/>
+        <path id="wave2" d="M28 74 Q44 66 60 74 T92 74" stroke="#ffffff99" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      </g>
+      <circle cx="60" cy="60" r="50" fill="none" stroke="#ffffffaa" stroke-width="2" id="petRing"/>
+    </svg>
+  </div>
+  <div id="handle">‹</div>
+</div>
+
+<script>
+/* ===== 浏览器展示模式：Electron IPC 桥接替身（仅在网页环境生效） ===== */
+if(!window.echoyou){
+  window.echoyou={
+    on:(evt,cb)=>{window.addEventListener('echoyou:'+evt,e=>cb(e.detail));},
+    log:()=>{},
+    quickMood:(n)=>{try{localStorage.setItem('echoyou_quickmood',n);}catch(e){}},
+    dragMove:(dx,dy)=>{const p=document.getElementById('pet');if(!p._base)p._base={x:p.offsetLeft,y:p.offsetTop};p.style.position='absolute';p.style.left=(p._base.x+dx)+'px';p.style.top=(p._base.y+dy)+'px';},
+    dragEnd:()=>{},
+    undock:()=>{},
+    openPanel:()=>{
+      if(window.self!==window.top){try{window.parent.postMessage('echoyou:openPanel','*');}catch(e){}}
+      else{window.open('app.html','_blank');}
+    },
+    setPetState:()=>{},
+    platform:'web'
+  };
+}
+const pet=document.getElementById('pet');
+const bubble=document.getElementById('bubble');
+const moodPop=document.getElementById('moodPop');
+const stage=document.getElementById('stage');
+let lastTap=0, dragging=false, moved=false, start=null;
+const MOODS=[['😊','开心'],['😐','一般'],['😔','低落'],['😢','难过'],['😡','生气'],['😮‍💨','疲惫']];
+
+/* 心情快选 UI */
+MOODS.forEach(([e,n])=>{
+  const b=document.createElement('button');
+  b.textContent=e;b.title=n;
+  b.onclick=(ev)=>{ev.stopPropagation();
+    window.echoyou.quickMood(n);moodPop.classList.remove('show');
+    petSay('记下啦，'+n+'的一天 ❤️');anim('jump');};
+  moodPop.appendChild(b);
+});
+
+function anim(cls){pet.className='';void pet.offsetWidth;pet.classList.add(cls||'breath');
+  if(cls&&cls!=='breath')setTimeout(()=>{if(!pet.classList.contains('jump'))pet.className='breath'},900);}
+function petSay(t){bubble.textContent=t;bubble.classList.add('show');
+  clearTimeout(petSay._t);petSay._t=setTimeout(()=>bubble.classList.remove('show'),2600);}
+
+/* 电波动画（随情绪） */
+let petEmotion='calm';
+setInterval(()=>{
+  const w1=document.getElementById('wave1'),w2=document.getElementById('wave2');
+  if(!w1)return;
+  const t=Date.now()/1000;
+  const cfg={calm:{a:8,f:1.2},happy:{a:16,f:5},sad:{a:4,f:.5},think:{a:12,f:3}};
+  const c=cfg[petEmotion]||cfg.calm,ph=t*c.f;
+  w1.setAttribute('d',`M20 60 Q40 ${60-c.a*(1+Math.sin(ph))} 60 60 T100 60`);
+  w2.setAttribute('d',`M28 74 Q44 ${74-c.a*.5*(1+Math.sin(ph+1))} 60 74 T92 74`);
+},60);
+
+/* 拖拽（用 IPC 移动窗口） */
+pet.addEventListener('pointerdown',e=>{
+  dragging=true;moved=false;start={x:e.clientX,y:e.clientY};
+  pet.setPointerCapture(e.pointerId);
+});
+pet.addEventListener('pointermove',e=>{
+  if(!dragging||!start)return;
+  const dx=e.clientX-start.x,dy=e.clientY-start.y;
+  if(Math.abs(dx)+Math.abs(dy)>5)moved=true;
+  if(moved)window.echoyou.dragMove(dx,dy);  // 累计位移（相对按下点）
+});
+pet.addEventListener('pointerup',e=>{
+  if(!dragging)return;dragging=false;
+  if(moved){window.echoyou.dragEnd();return;}
+  // 单击立刻打开面板（不要延迟，避免"点了没反应"）
+  window.echoyou.log('桌宠被点击，打开面板');
+  anim('jump');
+  window.echoyou.openPanel();
+});
+
+/* 右键菜单 */
+pet.addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  window.echoyou.openPanel();
+});
+
+/* 贴边把手 */
+document.getElementById('handle').onclick=()=>window.echoyou.undock();
+
+/* 空闲冒泡 */
+setInterval(()=>{
+  const msgs=['今天的情绪，值得被记住','点我聊聊呀～','点我打开面板','我在呢 🐾','累了就歇会儿'];
+  petSay(msgs[Math.floor(Math.random()*msgs.length)]);
+  if(Math.random()>.6)anim('jump');
+},12000);
+
+/* 接收主进程消息：面板 → 桌宠 状态同步 */
+window.echoyou.on('pet-state',s=>{
+  petEmotion=s.emotion||'calm';
+  const g={calm:['#5B7FFF','#4ECDC4'],happy:['#FFB347','#FF8FB1'],sad:['#7A8FE0','#9B7FE8'],think:['#4A6EE0','#5B7FFF'],guard:['#FF8E8E','#FFB347']}[petEmotion]||['#5B7FFF','#4ECDC4'];
+  const stops=document.querySelectorAll('#petGrad stop');
+  stops[0].setAttribute('stop-color',g[0]);stops[1].setAttribute('stop-color',g[1]);
+  petSay(s.text||'同频中');
+  if(s.anim)anim(s.anim);
+});
+window.echoyou.on('docked',side=>{stage.className='docked docked-'+side;});
+window.echoyou.on('undocked',()=>{stage.className='';});
+
+/* 贴边检测：拖动结束时判断 */
+window.addEventListener('drag-end-near-edge',()=>{});
+window.electronDocked=()=>{};
+
+/* 启动动画 */
+anim('breath');
+setTimeout(()=>petSay('嗨，我到桌面啦！点我打开面板 🐾'),600);
+</script>
+</body>
+</html>
